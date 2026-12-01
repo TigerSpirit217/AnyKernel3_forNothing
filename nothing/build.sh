@@ -10,17 +10,39 @@ toolchain="$GITHUB_WORKSPACE/nothing-clang"
 clang_version="$(python3 -c 'import json; print(json.load(open("nothing-plan.json"))["clang_version"])')"
 [[ "$clang_version" =~ ^r[0-9]+[a-z0-9]*$ ]]
 
-if [[ ! -x "$toolchain/bin/clang" ]]; then
-  mkdir -p "$toolchain"
+install_toolchain() (
   clang_ref="$(python3 -c 'import json, nothing; from pathlib import Path; p=json.load(open("nothing-plan.json")); refs=json.loads(Path(nothing.__file__).with_name("toolchains.json").read_text()); print(refs.get(p["clang_version"], "refs/heads/" + p["android_version"] + "-release"))')"
   clang_repository=https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86
   clang_sha="$(git ls-remote --exit-code "$clang_repository" "$clang_ref" | cut -f1)"
   [[ "$clang_sha" =~ ^[0-9a-f]{40}$ ]]
-  curl -fL --retry 5 --retry-all-errors --connect-timeout 30 \
-    "$clang_repository/+archive/$clang_sha/clang-${clang_version}.tar.gz" \
-    -o "$RUNNER_TEMP/nothing-clang.tar.gz"
-  tar -xzf "$RUNNER_TEMP/nothing-clang.tar.gz" -C "$toolchain"
-  printf '%s\n' "$clang_repository@$clang_sha/clang-$clang_version" > "$toolchain/nothing-source.txt"
+  staging=$(mktemp -d "$GITHUB_WORKSPACE/.nothing-clang.XXXXXX")
+  trap 'rm -rf -- "$staging"' EXIT
+  clang_dir="clang-$clang_version"
+  mkdir "$staging/unpacked"
+  if curl -fsSL --retry 2 --retry-all-errors --connect-timeout 30 --max-time 180 \
+    "$clang_repository/+archive/$clang_sha/$clang_dir.tar.gz" -o "$staging/clang.tar.gz" \
+    && tar -xzf "$staging/clang.tar.gz" -C "$staging/unpacked"; then
+    compiler="$staging/unpacked"
+  else
+    echo "Clang archive download or extraction failed. Fetching $clang_dir from AOSP Git at $clang_sha."
+    checkout="$staging/repo"
+    git init -q "$checkout"
+    git -C "$checkout" remote add origin "$clang_repository"
+    git -C "$checkout" config remote.origin.promisor true
+    git -C "$checkout" config remote.origin.partialclonefilter blob:none
+    git -C "$checkout" sparse-checkout set --cone "$clang_dir"
+    git -C "$checkout" fetch --depth=1 --filter=blob:none --no-tags origin "$clang_sha"
+    git -C "$checkout" checkout --detach "$clang_sha"
+    compiler="$checkout/$clang_dir"
+  fi
+  "$compiler/bin/clang" --version
+  printf '%s\n' "$clang_repository@$clang_sha/$clang_dir" > "$compiler/nothing-source.txt"
+  rm -rf -- "$toolchain"
+  mv -- "$compiler" "$toolchain"
+)
+
+if [[ ! -x "$toolchain/bin/clang" || ! -s "$toolchain/nothing-source.txt" ]]; then
+  install_toolchain
 fi
 export PATH="$toolchain/bin:$PATH"
 clang --version
