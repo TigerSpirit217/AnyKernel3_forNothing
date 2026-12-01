@@ -13,6 +13,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parent.parent
+LATEST_RELEASE = "所选机型最新官方发布（运行时查询）"
 
 
 def api(path):
@@ -292,17 +293,37 @@ def checkout(device, sha, destination):
     return metadata
 
 
+def select_menu_release(device, label):
+    if label == LATEST_RELEASE:
+        return latest_release(device)
+    catalog = json.loads((ROOT / "nothing/releases.json").read_text(encoding="utf-8"))
+    entries = [entry for entry in catalog["entries"] if entry["label"] == label]
+    if len(entries) != 1:
+        raise ValueError("未找到该官方发布条目，请重新选择源码版本。")
+    entry = entries[0]
+    if entry["model"] != device["id"] or entry["repository"] != device["repository"]:
+        raise ValueError(f"所选源码版本与 {device['name']} 不匹配，请选择对应机型的条目。")
+    version = entry["version"]
+    sha, _ = resolve(device["repository"], entry["sha"], entry["branch"], device["branch_pattern"])
+    return version, sha, f"{entry['branch']}:release:{version}"
+
+
 def resolve_plan(source):
-    parts = source.split(maxsplit=1)
-    if not parts:
-        raise ValueError("Enter a device such as phone-2, optionally followed by a version, ref or SHA.")
-    device = device_for(parts[0])
-    repository = device["repository"]
-    if len(parts) == 1:
-        version, sha, ref = latest_release(device)
+    model, separator, label = source.partition(" | ")
+    if separator:
+        device = device_for(model)
+        version, sha, ref = select_menu_release(device, label)
     else:
-        version = parts[1].strip()
-        sha, ref = resolve(repository, version, branch_pattern=device["branch_pattern"])
+        parts = source.split(maxsplit=1)
+        if not parts:
+            raise ValueError("Enter a device such as phone-2, optionally followed by a version, ref or SHA.")
+        device = device_for(parts[0])
+        if len(parts) == 1:
+            version, sha, ref = latest_release(device)
+        else:
+            version = parts[1].strip()
+            sha, ref = resolve(device["repository"], version, branch_pattern=device["branch_pattern"])
+    repository = device["repository"]
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise ValueError("Invalid NothingOSS commit SHA")
     metadata = parse_build_metadata(
