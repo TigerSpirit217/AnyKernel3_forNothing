@@ -7,6 +7,10 @@ permissions:
 on:
   workflow_call:
     inputs:
+      nothing_plan:
+        description: "已解析的 NothingOSS 发布提交及内核元数据"
+        type: string
+        default: ""
       # ==================== 基础配置 ====================
       android_version:
         required: true
@@ -121,11 +125,12 @@ on:
 jobs:
   build-kernel:
     name: "${{ inputs.kernel_version }}.${{ inputs.display_sub || inputs.sub_level }}-${{ inputs.android_version }}-${{ inputs.os_patch_level }}-${{ inputs.ksu_variant }}"
-    runs-on: ubuntu-24.04
+    runs-on: ${{ inputs.nothing_plan != '' && 'ubuntu-22.04' || 'ubuntu-24.04' }}
     # repo sync 重试（3 x 20 分钟）+ 完整构建需要 60 分钟以上的余量
-    timeout-minutes: 90
+    timeout-minutes: ${{ inputs.nothing_plan != '' && 180 || 90 }}
 
     env:
+      NOTHING_BUILD: ${{ inputs.nothing_plan != '' }}
       CCACHE_COMPILERCHECK: "%compiler% -dumpmachine; %compiler% -dumpversion"
       CCACHE_NOHASHDIR: "true"
       CCACHE_HARDLINK: "true"
@@ -173,11 +178,25 @@ jobs:
 
       - name: 检出代码仓库
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.nothing_plan != '' && job.workflow_sha || '' }}
+
+      - name: 检出 Nothing 适配层
+        if: inputs.nothing_plan != ''
+        uses: actions/checkout@v7
+        with:
+          path: .nothing
+          sparse-checkout: nothing
+          persist-credentials: false
 
       - name: 初始化构建环境
         run: |
           CONFIG="${{ inputs.android_version }}-${{ inputs.kernel_version }}-${{ inputs.sub_level }}"
           KERNEL_ROOT="$GITHUB_WORKSPACE/$CONFIG"
+          if [[ "$NOTHING_BUILD" == true ]]; then
+            KERNEL_ROOT="$GITHUB_WORKSPACE/nothing-kernel"
+            echo "PYTHONPATH=$GITHUB_WORKSPACE/.nothing" >> "$GITHUB_ENV"
+          fi
           mkdir -p "$KERNEL_ROOT"
 
           cat >> $GITHUB_ENV << EOF
@@ -196,6 +215,9 @@ jobs:
           BOOT_SIGN_KEY_PATH=$GITHUB_WORKSPACE/kernel-build-tools/linux-x86/share/avb/testkey_rsa2048.pem
           EOF
 
+          if [[ "$NOTHING_BUILD" == true ]]; then
+            exit 0
+          fi
           mkdir -p "$GITHUB_WORKSPACE/git-repo"
           curl -L https://storage.googleapis.com/git-repo-downloads/repo -o "$GITHUB_WORKSPACE/git-repo/repo"
           chmod 0755 "$GITHUB_WORKSPACE/git-repo/repo"
@@ -214,6 +236,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ccache python3 git curl build-essential libssl-dev bison flex libelf-dev dwarves lz4
+          if [[ "$NOTHING_BUILD" == true ]]; then
+            sudo apt-get install -y bc libncurses-dev libncurses5 libtinfo5 device-tree-compiler zstd \
+              gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+          fi
 
       - name: 配置 ccache
         run: |
@@ -233,7 +259,7 @@ jobs:
 
       # 仅 6.1+ 走 bazel 构建，持久化 --disk_cache 目录以加速后续构建
       - name: 恢复 bazel 磁盘缓存
-        if: inputs.android_version != 'android12' && inputs.android_version != 'android13'
+        if: inputs.nothing_plan == '' && (inputs.android_version != 'android12' && inputs.android_version != 'android13')
         uses: actions/cache@v5
         with:
           path: ~/.cache/bazel
@@ -243,6 +269,7 @@ jobs:
             ${{ inputs.android_version }}-${{ inputs.kernel_version }}-bazel-
           
       - name: 缓存工具链
+        if: inputs.nothing_plan == ''
         id: cache-toolchain
         uses: actions/cache@v5
         with:
@@ -252,7 +279,7 @@ jobs:
           key: toolchain-${{ runner.os }}-v1
 
       - name: 下载工具链
-        if: steps.cache-toolchain.outputs.cache-hit != 'true'
+        if: inputs.nothing_plan == '' && (steps.cache-toolchain.outputs.cache-hit != 'true')
         run: |
           AOSP_MIRROR=https://android.googlesource.com
           BRANCH=main-kernel-build-2024
@@ -260,6 +287,7 @@ jobs:
           git clone $AOSP_MIRROR/platform/system/tools/mkbootimg -b $BRANCH --depth 1 mkbootimg
 
       - name: 生成签名密钥
+        if: inputs.nothing_plan == ''
         run: |
           openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 > $BOOT_SIGN_KEY_PATH
 
@@ -311,7 +339,15 @@ jobs:
           echo "使用当前仓库补丁目录: $ZZH_PATCHES"
           clone_with_retry https://github.com/Numbersf/Action-Build.git Action-Build --depth=1
 
+      - name: 拉取固定的 NothingOSS 源码提交
+        if: inputs.nothing_plan != ''
+        env:
+          NOTHING_PLAN: ${{ inputs.nothing_plan }}
+          BUILD_INPUTS: ${{ toJSON(inputs) }}
+        run: python3 -m nothing.source checkout
+
       - name: 初始化并同步内核源码
+        if: inputs.nothing_plan == ''
         working-directory: ${{ env.KERNEL_ROOT }}
         run: |
           git clone https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-gnu-6.4.1.git gcc
@@ -439,7 +475,7 @@ jobs:
           fi
 
       - name: 添加 一加 骁龙8 Elite/Gen5 处理器支持
-        if: inputs.supp_op
+        if: inputs.nothing_plan == '' && (inputs.supp_op)
         working-directory: ${{ env.KERNEL_ROOT }}/common/drivers
         run: |
           echo "使用本仓库 hmbird_patch.c..."
@@ -515,7 +551,13 @@ jobs:
                 fi
                 echo "SukiSU-Nova 内核版本由上游按 main 提交数计算（$((30000 + $(git -C KernelSU rev-list --count "$KSU_COMMIT") + 996))），与管理器 $KSU_COMMIT 一致"
               fi
-              bash "$GITHUB_WORKSPACE/scripts/ksu_post_setup.sh" KernelSU sukisu
+              if [[ "$NOTHING_BUILD" == true ]]; then
+                ksu_ref=$(bash "$PYTHONPATH/nothing/sukisu-ref.sh" KernelSU "$BRANCH" "${{ inputs.enable_susfs }}")
+                echo "KSU_BUILD_REF=$ksu_ref" >> "$GITHUB_ENV"
+                echo "SukiSU-Nova 上游分支: $ksu_ref"
+              else
+                bash "$GITHUB_WORKSPACE/scripts/ksu_post_setup.sh" KernelSU sukisu
+              fi
               ;;
             "BakaSU")
               echo "添加 BakaSU..."
@@ -1214,7 +1256,7 @@ jobs:
           fi
 
       - name: 修复 6.6 WiFi/蓝牙兼容性（三星 + 小米）
-        if: inputs.kernel_version == '6.6'
+        if: inputs.nothing_plan == '' && (inputs.kernel_version == '6.6')
         working-directory: ${{ env.KERNEL_ROOT }}/common
         run: |
           ensure_line_once() {
@@ -1697,6 +1739,7 @@ jobs:
           EOF
 
       - name: 配置内核名称
+        if: inputs.nothing_plan == ''
         working-directory: ${{ env.KERNEL_ROOT }}
         run: |
           if [ -f "build/build.sh" ]; then
@@ -1749,6 +1792,7 @@ jobs:
           fi
 
       - name: 设置自定义构建时间
+        if: inputs.nothing_plan == ''
         shell: bash
         env:
           INPUT_TIME: ${{ inputs.build_time }}
@@ -1806,6 +1850,7 @@ jobs:
           fi
           
       - name: 编译内核
+        if: inputs.nothing_plan == ''
         id: compile_kernel
         uses: nick-fields/retry@v4
         with:
@@ -1879,6 +1924,40 @@ jobs:
             } >> "$LOG_FILE"
             exit "$BUILD_STATUS"
 
+      - name: 缓存 Nothing 源码指定的 Clang
+        if: inputs.nothing_plan != ''
+        uses: actions/cache@v5
+        with:
+          path: nothing-clang
+          key: nothing-clang-${{ runner.os }}-${{ fromJSON(inputs.nothing_plan).clang_version }}-v1
+
+      - name: 编译 Nothing 内核
+        if: inputs.nothing_plan != ''
+        run: exec python3 -m nothing.run --timeout 7200 --grace 3 -- bash "$PYTHONPATH/nothing/build.sh"
+
+      - name: 打包设备专用 AnyKernel3
+        if: inputs.nothing_plan != ''
+        run: python3 -m nothing.package
+
+      - name: 上传 Nothing AnyKernel3 ZIP 与校验值
+        if: inputs.nothing_plan != ''
+        uses: actions/upload-artifact@v6
+        with:
+          name: Nothing-${{ fromJSON(inputs.nothing_plan).device.id }}-${{ fromJSON(inputs.nothing_plan).source_sha }}-AnyKernel3
+          path: out/nothing/*
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: 上传 Nothing 构建诊断
+        if: ${{ !cancelled() && inputs.nothing_plan != '' && (failure() || inputs.artifact_upload_mode == '上传全部') }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: Nothing-build-diagnostics-${{ github.run_id }}
+          path: |
+            build-logs/
+            nothing-plan.json
+          if-no-files-found: ignore
+
       - name: 整理编译失败日志
         if: ${{ always() && steps.compile_kernel.outcome == 'failure' }}
         env:
@@ -1918,6 +1997,7 @@ jobs:
           compression-level: 9
 
       - name: 准备 Boot 镜像
+        if: inputs.nothing_plan == ''
         run: |
           mkdir -p bootimgs
 
@@ -1934,7 +2014,7 @@ jobs:
           gzip -n -k -f -9 ./Image > ./Image.gz
 
       - name: 创建 AnyKernel3 压缩包
-        if: inputs.artifact_upload_mode == '上传全部'
+        if: inputs.nothing_plan == '' && (inputs.artifact_upload_mode == '上传全部')
         run: |
           cd "$ANYKERNEL3"
           ZIP_NAME="${AK3_NAME}-AnyKernel3.zip"
@@ -1942,14 +2022,14 @@ jobs:
           zip -r "../$ZIP_NAME" ./*
 
       - name: 整理 AnyKernel3 刷入包 (仅上传模式)
-        if: inputs.artifact_upload_mode != '上传全部'
+        if: inputs.nothing_plan == '' && (inputs.artifact_upload_mode != '上传全部')
         run: |
           mv ./Image "$ANYKERNEL3/Image"
           mkdir -p "$GITHUB_WORKSPACE/AnyKernel3-package"
           cp -a "$ANYKERNEL3/." "$GITHUB_WORKSPACE/AnyKernel3-package/"
 
       - name: 构建 Boot 镜像 (Android 12)
-        if: inputs.android_version == 'android12'
+        if: inputs.nothing_plan == '' && (inputs.android_version == 'android12')
         working-directory: bootimgs
         run: |
           GKI_URL=https://dl.google.com/android/gki/gki-certified-boot-android12-5.10-${{ inputs.os_patch_level }}_${{ inputs.revision }}.zip
@@ -1980,7 +2060,7 @@ jobs:
           cp ./boot-lz4.img ../${{ inputs.android_version }}-${{ inputs.kernel_version }}.${NAME_SUBLEVEL}-${{ inputs.os_patch_level }}-boot-lz4.img
 
       - name: 构建 Boot 镜像 (Android 13+)
-        if: inputs.android_version == 'android13' || inputs.android_version == 'android14' || inputs.android_version == 'android15' || inputs.android_version == 'android16' || inputs.android_version == 'android17'
+        if: inputs.nothing_plan == '' && (inputs.android_version == 'android13' || inputs.android_version == 'android14' || inputs.android_version == 'android15' || inputs.android_version == 'android16' || inputs.android_version == 'android17')
         working-directory: bootimgs
         run: |
           gzip -n -k -f -9 ./Image > ./Image.gz
@@ -2024,7 +2104,7 @@ jobs:
           fi
 
       - name: 上传 AnyKernel3 刷入包
-        if: inputs.artifact_upload_mode != '上传全部'
+        if: inputs.nothing_plan == '' && (inputs.artifact_upload_mode != '上传全部')
         uses: actions/upload-artifact@v6
         with:
           name: ${{ env.AK3_NAME }}-AnyKernel3
@@ -2033,7 +2113,7 @@ jobs:
           compression-level: 9
 
       - name: 上传全部构建产物
-        if: inputs.artifact_upload_mode == '上传全部'
+        if: inputs.nothing_plan == '' && (inputs.artifact_upload_mode == '上传全部')
         uses: actions/upload-artifact@v6
         with:
           name: ${{ env.AK3_NAME }}-AnyKernel3

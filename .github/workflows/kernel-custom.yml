@@ -394,19 +394,121 @@ on:
         type: boolean
         default: false
 
+  workflow_call:
+    inputs:
+      nothing_source:
+        required: true
+        type: string
+      # Nothing 复用下列通用构建选项。
+      kernelsu_variant:
+        description: "KernelSU 变体"
+        required: false
+        type: string
+        default: FinaSU
+
+      build_channel:
+        description: "构建管理器通道"
+        required: false
+        type: string
+        default: "正式 (Release)"
+
+      # ==================== 可选配置 ====================
+      version:
+        description: "自定义内核版本名"
+        required: false
+        type: string
+      build_time:
+        description: "自定义构建时间 (留空=自动获取当前北京时间) (示例 Tue Dec  1 08:10:00 UTC 2026)"
+        required: false
+        type: string
+        default: ""
+
+      # ==================== 选项配置 ====================
+      use_kpm:
+        description: "KPM 功能（仅SukiSU-Nova支持，开启未修补）"
+        required: false
+        type: boolean
+        default: false
+      droidspaces:
+        description: "Droidspaces 容器支持 (5.10~6.6: 槽位补丁, 6.12: 开/关；带 NTSync 的选项会同时注入 NTSync)"
+        required: false
+        type: string
+        default: "off"
+      artifact_upload_mode:
+        description: "构建产物上传模式"
+        required: false
+        type: string
+        default: "仅上传 AnyKernel3.zip"
+      ksu_mode:
+        description: "KernelSU / SUSFS 模式"
+        required: false
+        type: string
+        default: "关闭"
+
+      # ==================== 功能开关 ====================
+      use_zram:
+        description: "启用 ZRAM 压缩算法（仅 5.10~6.6，6.12/6.18 不支持）"
+        required: false
+        type: boolean
+        default: false
+      use_bbg:
+        description: "启用 BBG 基带保护"
+        required: false
+        type: boolean
+        default: false
+      use_net_enhance:
+        description: "启用 网络增强 (BBRv3 + IPSet + Qdisc + CIFS)"
+        required: false
+        type: boolean
+        default: false
+      use_rekernel:
+        description: "启用 Re-Kernel 驱动"
+        required: false
+        type: boolean
+        default: false
+      use_nomount:
+        description: "启用 NoMount 挂载元模块（需自行刷入配套模块）"
+        required: false
+        type: boolean
+        default: false
+      cve_2026_43499_patch:
+        description: "应用 CVE-2026-43499 rtmutex 修复链"
+        required: false
+        type: boolean
+        default: false
+
 jobs:
   resolve-version:
     runs-on: ubuntu-24.04
     outputs:
-      android_version: ${{ steps.resolve.outputs.android_version }}
-      sub_level: ${{ steps.resolve.outputs.sub_level }}
-      kernel_full: ${{ steps.resolve.outputs.kernel_full }}
-      os_patch_level: ${{ steps.resolve.outputs.os_patch_level }}
+      android_version: ${{ steps.nothing.outputs.android_version || steps.resolve.outputs.android_version }}
+      kernel_version: ${{ steps.nothing.outputs.kernel_version || inputs.kernel_version }}
+      sub_level: ${{ steps.nothing.outputs.sub_level || steps.resolve.outputs.sub_level }}
+      kernel_full: ${{ steps.nothing.outputs.kernel_full || steps.resolve.outputs.kernel_full }}
+      os_patch_level: ${{ steps.nothing.outputs.os_patch_level || steps.resolve.outputs.os_patch_level }}
+      nothing_plan: ${{ steps.nothing.outputs.plan }}
     steps:
+      - name: 检出 Nothing 适配层
+        if: github.ref == 'refs/heads/nothing'
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: nothing
+          persist-credentials: false
+
+      - name: 解析 NothingOSS 发布提交
+        if: github.ref == 'refs/heads/nothing'
+        id: nothing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTHING_SOURCE: ${{ inputs.nothing_source || 'phone-2' }}
+        run: python3 -m nothing.source resolve "$NOTHING_SOURCE"
+
       - name: 检出版本数据
+        if: github.ref != 'refs/heads/nothing'
         uses: actions/checkout@v7
 
       - name: 解析安全补丁级别
+        if: github.ref != 'refs/heads/nothing'
         id: resolve
         env:
           KERNEL_VERSION: ${{ inputs.kernel_version }}
@@ -551,7 +653,8 @@ jobs:
     secrets: inherit
     with:
       android_version: ${{ needs.resolve-version.outputs.android_version }}
-      kernel_version: ${{ inputs.kernel_version }}
+      kernel_version: ${{ needs.resolve-version.outputs.kernel_version }}
+      nothing_plan: ${{ needs.resolve-version.outputs.nothing_plan }}
       sub_level: ${{ needs.resolve-version.outputs.sub_level }}
       os_patch_level: ${{ needs.resolve-version.outputs.os_patch_level }}
       revision: "r1"
@@ -583,6 +686,7 @@ jobs:
     uses: ./.github/workflows/get-manager.yml
     secrets: inherit
     with:
+      use_workflow_checkout: ${{ github.ref == 'refs/heads/nothing' }}
       kernelsu_variant: ${{ inputs.kernelsu_variant }}
       build_channel: ${{ inputs.build_channel }}
       ksu_mode: ${{ inputs.ksu_mode }}

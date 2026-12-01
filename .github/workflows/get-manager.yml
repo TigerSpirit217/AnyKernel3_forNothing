@@ -6,6 +6,9 @@ permissions:
 on:
   workflow_call: # This allows this workflow to be called from another workflow
     inputs:
+      use_workflow_checkout:
+        type: boolean
+        default: false
       kernelsu_variant:
         required: true
         type: string
@@ -126,6 +129,8 @@ jobs:
     steps:
       - name: 检出脚本仓库
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.use_workflow_checkout && job.workflow_sha || '' }}
 
       - name: 安装依赖
         run: |
