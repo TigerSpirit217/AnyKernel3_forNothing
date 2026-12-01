@@ -1,0 +1,137 @@
+name: Nothing 设备内核 / AnyKernel3
+
+permissions:
+  contents: write
+  actions: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      nothing_source:
+        description: "仅 nothing 分支：型号代号和可选发布号 / Git ref / SHA，如 phone-2 Pong-B4.1-261014-1615（仅填型号取最新官方发布）"
+        required: false
+        type: string
+        default: phone-2
+
+      kernelsu_variant:
+        description: "KernelSU 变体"
+        required: true
+        type: choice
+        options:
+          - SukiSU-Nova
+          - BakaSU
+          - FinaSU
+        default: FinaSU
+
+      build_channel:
+        description: "构建管理器通道"
+        required: false
+        type: choice
+        options:
+          - "正式 (Release)"
+          - "最新 (HEAD)"
+        default: "正式 (Release)"
+
+      # ==================== 可选配置 ====================
+      version:
+        description: "自定义内核版本名"
+        required: false
+        type: string
+      build_time:
+        description: "自定义构建时间 (留空=自动获取当前北京时间) (示例 Tue Dec  1 08:10:00 UTC 2026)"
+        required: false
+        type: string
+        default: ""
+
+      # ==================== 选项配置 ====================
+      use_kpm:
+        description: "KPM 功能（仅SukiSU-Nova支持，开启未修补）"
+        required: false
+        type: boolean
+        default: false
+      droidspaces:
+        description: "Droidspaces 容器支持 (5.10~6.6: 槽位补丁, 6.12: 开/关；带 NTSync 的选项会同时注入 NTSync)"
+        required: false
+        type: choice
+        options:
+          - "off"
+          - "678"
+          - "123"
+          - "345"
+          - "678 (NTSync)"
+          - "123 (NTSync)"
+          - "345 (NTSync)"
+        default: "off"
+      artifact_upload_mode:
+        description: "构建产物上传模式（上传全部另附构建诊断）"
+        required: true
+        type: choice
+        options:
+          - "仅上传 AnyKernel3.zip"
+          - "上传全部"
+        default: "仅上传 AnyKernel3.zip"
+      ksu_mode:
+        description: "KernelSU / SUSFS 模式"
+        required: true
+        type: choice
+        options:
+          - "关闭"
+          - "禁用SUSFS"
+          - "禁用KSU"
+        default: "关闭"
+
+      # ==================== 功能开关 ====================
+      use_zram:
+        description: "启用 ZRAM 压缩算法（仅 5.10~6.6，6.12/6.18 不支持）"
+        required: true
+        type: boolean
+        default: false
+      use_bbg:
+        description: "启用 BBG 基带保护"
+        required: true
+        type: boolean
+        default: false
+      use_net_enhance:
+        description: "启用 网络增强 (BBRv3 + IPSet + Qdisc + CIFS)"
+        required: true
+        type: boolean
+        default: false
+      use_rekernel:
+        description: "启用 Re-Kernel 驱动"
+        required: false
+        type: boolean
+        default: false
+      use_nomount:
+        description: "启用 NoMount 挂载元模块（需自行刷入配套模块）"
+        required: false
+        type: boolean
+        default: false
+      cve_2026_43499_patch:
+        description: "应用 CVE-2026-43499 rtmutex 修复链"
+        required: false
+        type: boolean
+        default: false
+
+run-name: Nothing / ${{ inputs.nothing_source || 'phone-2' }} / ${{ inputs.kernelsu_variant }}
+
+jobs:
+  build-nothing:
+    if: github.ref == 'refs/heads/nothing'
+    uses: TigerSpirit217/AnyKernel3_forNothing/.github/workflows/kernel-custom.yml@main
+    secrets: inherit
+    with:
+      nothing_source: ${{ inputs.nothing_source || 'phone-2' }}
+      kernelsu_variant: ${{ inputs.kernelsu_variant }}
+      build_channel: ${{ inputs.build_channel }}
+      version: ${{ inputs.version }}
+      build_time: ${{ inputs.build_time }}
+      use_kpm: ${{ inputs.use_kpm }}
+      droidspaces: ${{ inputs.droidspaces }}
+      artifact_upload_mode: ${{ inputs.artifact_upload_mode }}
+      ksu_mode: ${{ inputs.ksu_mode }}
+      use_zram: ${{ inputs.use_zram }}
+      use_bbg: ${{ inputs.use_bbg }}
+      use_net_enhance: ${{ inputs.use_net_enhance }}
+      use_rekernel: ${{ inputs.use_rekernel }}
+      use_nomount: ${{ inputs.use_nomount }}
+      cve_2026_43499_patch: ${{ inputs.cve_2026_43499_patch }}
