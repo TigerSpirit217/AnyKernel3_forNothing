@@ -336,10 +336,10 @@ def resolve_plan(source):
 
 
 def build_settings(inputs):
-    name = inputs["version"].strip()
+    name = inputs.get("version", "").strip()
     if name and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}", name):
         raise ValueError("自定义版本名需以英文字母或数字开头，最多 32 位，可含点、下划线和连字符。")
-    value = inputs["build_time"].strip()
+    value = inputs.get("build_time", "").strip()
     if value in ("", "N", "n"):
         return {"version_name": name, "build_time": ""}
     value = " ".join(value.split())
