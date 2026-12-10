@@ -41,8 +41,8 @@ def rewrite_expression(expression, bindings=False):
         expression = expression.replace("needs.get-ksu-manager.outputs.", "fromJSON(inputs.manager).")
         return re.sub(r"\binputs\.(?!source\b|manager\b)(\w+)", r"fromJSON(inputs.dispatch).\1", expression)
     expression = expression.replace("secrets.GITHUB_TOKEN", "github.token")
-    expression = expression.replace("github.sha", "fromJSON(inputs.source).main_sha")
-    return re.sub(r"\binputs\.(\w+)", r"fromJSON(steps.nothing_bind.outputs.context).\1", expression)
+    expression = re.sub(r"\binputs\.(\w+)", r"fromJSON(steps.nothing_bind.outputs.context).\1", expression)
+    return expression.replace("github.sha", "fromJSON(inputs.source).main_sha")
 
 
 def rewrite(value, bindings=False):
