@@ -366,6 +366,7 @@ def main():
             outputs = {key: plan[key] for key in ("android_version", "kernel_version", "sub_level")}
             outputs["kernel_full"] = f"{plan['kernel_version']}.{plan['sub_level']}"
             outputs["os_patch_level"] = "NothingOSS"
+            plan.update(display_sub="", os_patch_level=outputs["os_patch_level"])
             outputs["plan"] = json.dumps(plan, separators=(",", ":"))
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
                 for key, value in outputs.items():

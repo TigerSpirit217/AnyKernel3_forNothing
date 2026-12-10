@@ -1,8 +1,8 @@
 name: Nothing 设备内核 / AnyKernel3
 
 permissions:
-  contents: write
-  actions: write
+  contents: read
+  actions: read
 
 on:
   workflow_dispatch:
@@ -280,23 +280,127 @@ on:
 run-name: Nothing / ${{ inputs.nothing_source || inputs.model }} / ${{ inputs.kernelsu_variant }}
 
 jobs:
-  build-nothing:
+  resolve:
     if: github.ref == 'refs/heads/nothing'
-    uses: TigerSpirit217/AnyKernel3_forNothing/.github/workflows/kernel-custom.yml@main
-    secrets: inherit
-    with:
-      nothing_source: ${{ inputs.nothing_source || format('{0} | {1}', inputs.model, inputs.source_version) }}
-      kernelsu_variant: ${{ inputs.kernelsu_variant }}
-      build_channel: ${{ inputs.build_channel }}
-      version: ${{ inputs.version }}
-      build_time: ${{ inputs.build_time }}
-      use_kpm: ${{ inputs.use_kpm }}
-      droidspaces: ${{ inputs.droidspaces }}
-      artifact_upload_mode: ${{ inputs.artifact_upload_mode }}
-      ksu_mode: ${{ inputs.ksu_mode }}
-      use_zram: ${{ inputs.use_zram }}
-      use_bbg: ${{ inputs.use_bbg }}
-      use_net_enhance: ${{ inputs.use_net_enhance }}
-      use_rekernel: ${{ inputs.use_rekernel }}
-      use_nomount: ${{ inputs.use_nomount }}
-      cve_2026_43499_patch: ${{ inputs.cve_2026_43499_patch }}
+    runs-on: ubuntu-24.04
+    outputs:
+      main_sha: ${{ steps.main.outputs.sha }}
+      plan: ${{ steps.source.outputs.plan }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: nothing
+          persist-credentials: false
+      - name: 固定本次构建使用的 main 提交
+        id: main
+        run: python3 -m nothing.workflow resolve-main
+      - name: 解析 NothingOSS 发布提交
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTHING_SOURCE: ${{ inputs.nothing_source || format('{0} | {1}', inputs.model, inputs.source_version) }}
+        run: python3 -m nothing.source resolve "$NOTHING_SOURCE"
+
+  manager:
+    needs: resolve
+    runs-on: ubuntu-24.04
+    outputs:
+      upstream: ${{ toJSON(steps.manager.outputs) }}
+    env:
+      PYTHONPATH: ${{ github.workspace }}/.nothing
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: 检出本次构建使用的 main
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.resolve.outputs.main_sha }}
+          persist-credentials: false
+      - name: 检出 Nothing 适配层
+        uses: actions/checkout@v7
+        with:
+          path: .nothing
+          sparse-checkout: nothing
+          persist-credentials: false
+      - name: 读取 main 的管理器流程
+        id: upstream
+        env:
+          NOTHING_PLAN: ${{ needs.resolve.outputs.plan }}
+          DISPATCH_INPUTS: ${{ toJSON(inputs) }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y python3-yaml
+          python3 -m nothing.workflow manager
+      - name: 获取上游管理器
+        id: manager
+        uses: ./.nothing-upstream
+        with:
+          dispatch: ${{ steps.upstream.outputs.dispatch }}
+          source: ${{ needs.resolve.outputs.plan }}
+          manager: '{}'
+
+  build:
+    needs: [resolve, manager]
+    if: ${{ !cancelled() && needs.resolve.result == 'success' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    env:
+      PYTHONPATH: ${{ github.workspace }}/.nothing
+    steps:
+      - name: 检出本次构建使用的 main
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.resolve.outputs.main_sha }}
+          persist-credentials: false
+      - name: 检出 Nothing 适配层
+        uses: actions/checkout@v7
+        with:
+          path: .nothing
+          sparse-checkout: nothing
+          persist-credentials: false
+      - name: 读取 main 的编译设置和补丁步骤
+        id: upstream
+        env:
+          NOTHING_PLAN: ${{ needs.resolve.outputs.plan }}
+          DISPATCH_INPUTS: ${{ toJSON(inputs) }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y python3-yaml
+          python3 -m nothing.workflow patches
+      - name: 应用 main 的补丁流程
+        uses: ./.nothing-upstream
+        with:
+          dispatch: ${{ steps.upstream.outputs.dispatch }}
+          source: ${{ needs.resolve.outputs.plan }}
+          manager: ${{ needs.manager.outputs.upstream || '{}' }}
+      - name: 缓存 Nothing 源码指定的 Clang
+        uses: actions/cache@v5
+        with:
+          path: nothing-clang
+          key: nothing-clang-${{ runner.os }}-${{ fromJSON(needs.resolve.outputs.plan).clang_version }}-v1
+      - name: 编译 Nothing 内核
+        run: exec python3 -m nothing.run --timeout 7200 --grace 3 -- bash "$PYTHONPATH/nothing/build.sh"
+      - name: 打包设备专用 AnyKernel3
+        run: python3 -m nothing.package
+      - name: 上传 Nothing AnyKernel3 ZIP 与校验值
+        uses: actions/upload-artifact@v6
+        with:
+          name: Nothing-${{ fromJSON(needs.resolve.outputs.plan).device.id }}-${{ fromJSON(needs.resolve.outputs.plan).source_sha }}-AnyKernel3
+          path: out/nothing/*
+          if-no-files-found: error
+          compression-level: 0
+      - name: 收集补丁冲突
+        if: ${{ !cancelled() && failure() && env.KERNEL_ROOT != '' }}
+        run: |
+          mkdir -p build-logs
+          if [[ -d "$KERNEL_ROOT/common" ]]; then
+            find nothing-kernel -type f -name '*.rej' -exec cp --parents '{}' build-logs/ \;
+          fi
+      - name: 上传 Nothing 构建诊断
+        if: ${{ !cancelled() && (failure() || inputs.artifact_upload_mode == '上传全部') }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: Nothing-build-diagnostics-${{ github.run_id }}
+          path: |
+            build-logs/
+            nothing-plan.json
+          if-no-files-found: ignore

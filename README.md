@@ -1,6 +1,6 @@
 # Nothing 设备内核 / AnyKernel3
 
-在 [Actions → Nothing 设备内核 / AnyKernel3](https://github.com/TigerSpirit217/AnyKernel3_forNothing/actions/workflows/nothing-build.yml) 选择 **Run workflow**，将分支选为 `nothing`。
+在 [Actions → Nothing 设备内核 / AnyKernel3](https://github.com/TigerSpirit217/AnyKernel3_forNothing/actions/workflows/nothing-build.yml) 选择 **Run workflow**。默认分支 `nothing` 提供构建入口和机型下拉菜单。
 
 从 `model` 下拉菜单选择手机型号，从 `source_version` 选择官方发布版本。默认实时查询该机型的最新官方发布。历史条目显示机型、OS 版本、发布号和提交短 SHA，构建时固定到该条目的完整提交。历史条目必须与所选机型一致。
 
@@ -10,6 +10,6 @@
 
 SukiSU-Nova 的内核版本会带上实际集成的上游分支，例如 `@main` 或 `@builtin`。可在日志的 `SukiSU version` 行和 ZIP 内的 `nothing-build.json` 核对。
 
-将 `LingLuo17/AnyKernel3` 的更新合并到本仓库的 `main`。每次运行 `nothing` 时，构建直接调用 [`kernel-custom.yml@main`](https://github.com/TigerSpirit217/AnyKernel3_forNothing/blob/main/.github/workflows/kernel-custom.yml)，使用该提交中配套的构建与管理器工作流、配置和补丁。同步时应保留 `main` 上的 Nothing 入口和构建接线。
+`main` 跟踪 `LingLuo17/AnyKernel3` 的 `main`。同步上游时选择本仓库的 `main`，也可以用 `gh repo sync TigerSpirit217/AnyKernel3_forNothing --branch main`。每次构建都会固定本仓库当前的 `main` 提交，并读取其中 [`kernel-custom.yml`](https://github.com/TigerSpirit217/AnyKernel3_forNothing/blob/main/.github/workflows/kernel-custom.yml) 转发的参数、管理器步骤、补丁和配置。Nothing 的源码选择、适配、编译和打包由 `nothing` 分支维护。
 
 Nothing 选源、编译和打包代码迁自 [GKI_Kernels_forNothing](https://github.com/TigerSpirit217/GKI_Kernels_forNothing/tree/dev/nothing)，原许可证见 [nothing/LICENSE](nothing/LICENSE)。
