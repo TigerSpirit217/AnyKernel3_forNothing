@@ -1,7 +1,6 @@
 """Resolve an explicit NothingOSS release/ref to an immutable source commit."""
 
 import argparse
-from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -11,6 +10,7 @@ import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parent.parent
 LATEST_RELEASE = "所选机型最新官方发布（运行时查询）"
@@ -293,6 +293,25 @@ def checkout(device, sha, destination):
     return metadata
 
 
+def exclude_common():
+    # Keep all companion projects from the upstream manifest. Replace only the
+    # common checkout, after repo has fetched the toolchains and build scripts.
+    manifest = Path(".repo/nothing-original.xml")
+    subprocess.run([os.environ["REPO"], "manifest", "-o", str(manifest)], check=True)
+    projects = ET.parse(manifest).getroot().findall("project")
+    common, = [project for project in projects if project.get("path", project.get("name")) == "common"]
+    name = common.attrib["name"]
+    if sum(project.get("name") == name for project in projects) != 1:
+        raise ValueError("The upstream common project name is shared by other checkouts")
+    if any(child.tag in ("copyfile", "linkfile", "project") for child in common):
+        raise ValueError("Review Nothing's source substitution for the new upstream common manifest layout")
+    overlay = Path(".repo/local_manifests/nothing.xml")
+    overlay.parent.mkdir(exist_ok=True)
+    root = ET.Element("manifest")
+    ET.SubElement(root, "remove-project", {"name": name})
+    ET.ElementTree(root).write(overlay, encoding="utf-8", xml_declaration=True)
+
+
 def select_menu_release(device, label):
     if label == LATEST_RELEASE:
         return latest_release(device)
@@ -335,57 +354,29 @@ def resolve_plan(source):
     return {"device": device, "requested_version": version, "source_ref": ref, "source_sha": sha, **metadata}
 
 
-def build_settings(inputs):
-    name = inputs.get("version", "").strip()
-    if name and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}", name):
-        raise ValueError("自定义版本名需以英文字母或数字开头，最多 32 位，可含点、下划线和连字符。")
-    value = inputs.get("build_time", "").strip()
-    if value in ("", "N", "n"):
-        return {"version_name": name, "build_time": ""}
-    value = " ".join(value.split())
-    for fmt in ("%Y-%m-%d %H:%M:%S UTC", "%a %b %d %H:%M:%S UTC %Y"):
-        try:
-            parsed = datetime.strptime(value, fmt)
-        except ValueError:
-            continue
-        if value[:3].isalpha() and value[:3] != parsed.strftime("%a"):
-            break
-        return {"version_name": name, "build_time": parsed.strftime("%a %b %d %H:%M:%S UTC %Y")}
-    raise ValueError("构建时间无效，请使用 YYYY-MM-DD HH:MM:SS UTC。")
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("resolve").add_argument("source", help="Device alias and optional official version/ref/SHA")
     commands.add_parser("checkout")
+    commands.add_parser("exclude-common")
     args = parser.parse_args()
+    if args.command == "exclude-common":
+        exclude_common()
+        return
     if args.command == "resolve":
         plan = resolve_plan(args.source)
         if os.environ.get("GITHUB_OUTPUT"):
-            outputs = {key: plan[key] for key in ("android_version", "kernel_version", "sub_level")}
-            outputs["kernel_full"] = f"{plan['kernel_version']}.{plan['sub_level']}"
-            outputs["os_patch_level"] = "NothingOSS"
-            plan.update(display_sub="", os_patch_level=outputs["os_patch_level"])
-            outputs["plan"] = json.dumps(plan, separators=(",", ":"))
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
-                for key, value in outputs.items():
-                    handle.write(f"{key}={value}\n")
+                handle.write("plan=" + json.dumps(plan, separators=(",", ":")) + "\n")
     else:
         plan = json.loads(os.environ["NOTHING_PLAN"])
-        inputs = json.loads(os.environ["BUILD_INPUTS"])
         device = device_for(plan["device"]["id"])
         if device != plan["device"] or not re.fullmatch(r"[0-9a-f]{40}", plan["source_sha"]):
             raise ValueError("Invalid NothingOSS source plan")
-        plan["build_settings"] = build_settings(inputs)
-        plan["patch_inputs"] = {key: inputs[key] for key in (
-            "ksu_variant", "ksu_mode", "enable_susfs", "use_kpm", "droidspaces", "droidspaces_ntsync",
-            "use_zram", "use_bbg", "use_net_enhance", "use_rekernel", "use_nomount", "cve_2026_43499_patch",
-        )}
         metadata = checkout(device, plan["source_sha"], Path(os.environ["KERNEL_ROOT"]) / "common")
         if any(plan[key] != value for key, value in metadata.items()):
             raise ValueError("NothingOSS checkout differs from the resolved build metadata")
-        Path("nothing-plan.json").write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(plan, ensure_ascii=False, indent=2))
 
 

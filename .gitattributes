@@ -3,4 +3,3 @@
 security_patch/*.patch -whitespace
 
 /nothing/*.sh text eol=lf
-/nothing/*.sh.in text eol=lf

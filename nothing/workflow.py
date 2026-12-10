@@ -7,16 +7,12 @@ from pathlib import Path
 import re
 import subprocess
 
-from nothing.source import build_settings
-
-
 WORKFLOWS = Path(".github/workflows")
 ACTION = Path(".nothing-upstream")
 EXPRESSION = re.compile(r"(\$\{\{)(.*?)(\}\})", re.S)
 INPUT_DEFAULTS = {"string": "", "boolean": False, "number": 0}
-PATCH_START = "提取实际子版本号"
-PATCH_END = "配置内核名称"
-VENDOR_STEPS = {"添加 一加 骁龙8 Elite/Gen5 处理器支持", "修复 6.6 WiFi/蓝牙兼容性（三星 + 小米）"}
+SOURCE_STEP = "初始化并同步内核源码"
+SOURCE_SYNC = "\nSYNC_OK=false\n"
 SUKISU_BRANDING = 'bash "$GITHUB_WORKSPACE/scripts/ksu_post_setup.sh" KernelSU sukisu'
 SUKISU_REF = '''ksu_ref=$(bash "$PYTHONPATH/nothing/sukisu-ref.sh" KernelSU "$BRANCH" "${{ inputs.enable_susfs }}")
     echo "KSU_BUILD_REF=$ksu_ref" >> "$GITHUB_ENV"
@@ -45,6 +41,7 @@ def rewrite_expression(expression, bindings=False):
         expression = expression.replace("needs.get-ksu-manager.outputs.", "fromJSON(inputs.manager).")
         return re.sub(r"\binputs\.(?!source\b|manager\b)(\w+)", r"fromJSON(inputs.dispatch).\1", expression)
     expression = expression.replace("secrets.GITHUB_TOKEN", "github.token")
+    expression = expression.replace("github.sha", "fromJSON(inputs.source).main_sha")
     return re.sub(r"\binputs\.(\w+)", r"fromJSON(steps.nothing_bind.outputs.context).\1", expression)
 
 
@@ -74,29 +71,36 @@ def position(steps, name):
     return positions[0]
 
 
-def patch_steps(steps):
-    begin, end = position(steps, PATCH_START), position(steps, PATCH_END)
-    if begin >= end:
-        raise ValueError("Upstream patch steps are out of order")
+def adapt_build_steps(steps):
+    source_index = position(steps, SOURCE_STEP)
     result = []
     replaced = 0
-    for step in steps[begin:end]:
-        if step.get("name") in VENDOR_STEPS:
+    for index, step in enumerate(steps):
+        if step.get("uses", "").startswith("actions/checkout@"):
             continue
         run = step.get("run", "")
         if SUKISU_BRANDING in run:
             replaced += run.count(SUKISU_BRANDING)
             step = dict(step, run=run.replace(SUKISU_BRANDING, SUKISU_REF))
-        result.append(convert_step(step))
+        step = convert_step(step)
+        if index == source_index:
+            if run.count(SOURCE_SYNC) != 1:
+                raise ValueError("Review the repo sync hook in the main branch build workflow")
+            step["run"] = step["run"].replace(SOURCE_SYNC, "\npython3 -m nothing.source exclude-common\n" + SOURCE_SYNC)
+            step["run"] += "\npython3 -m nothing.source checkout\n"
+            step.setdefault("env", {})["NOTHING_PLAN"] = "${{ inputs.source }}"
+        result.append(step)
     if replaced != 1:
         raise ValueError("Review the SukiSU version hook in the main branch build workflow")
     return result
 
 
-def bind_step(declarations, bindings):
+def bind_step(declarations, bindings, job_env):
     if extra := bindings.keys() - declarations.keys():
         raise ValueError(f"Unknown inputs forwarded by kernel-custom: {', '.join(sorted(extra))}")
     env = {}
+    for name, value in job_env.items():
+        env[f"NOTHING_JOB_ENV_{name}"] = rewrite(value)
     for name, definition in declarations.items():
         if name in bindings:
             value = bindings[name]
@@ -109,9 +113,7 @@ def bind_step(declarations, bindings):
             "env": env, "run": "python3 -m nothing.workflow bind"}
 
 
-def create_action(mode):
-    import yaml
-
+def upstream_job(mode):
     custom = read_workflow(WORKFLOWS / "kernel-custom.yml")
     custom_job = custom["jobs"]["get-ksu-manager" if mode == "manager" else "build-custom-kernel"]
     workflow_path = Path(custom_job["uses"])
@@ -119,27 +121,25 @@ def create_action(mode):
         raise ValueError(f"Unexpected reusable workflow location: {workflow_path}")
     workflow = read_workflow(workflow_path)
     job, = workflow["jobs"].values()
+    return custom_job, workflow, job
+
+
+def create_action(mode):
+    import yaml
+
+    custom_job, workflow, job = upstream_job(mode)
     steps = job["steps"]
     args = {name: {"description": f"JSON {name} for kernel-custom", "required": True}
             for name in ("dispatch", "source", "manager")}
     declarations = trigger(workflow, "workflow_call")["inputs"]
-    converted = [bind_step(declarations, custom_job["with"])]
+    converted = [bind_step(declarations, custom_job["with"], job.get("env", {}))]
     action = {"name": f"Nothing main {mode}", "description": "Generated from this run's main commit", "inputs": args}
     if mode == "manager":
         converted += [convert_step(step) for step in steps if not step.get("uses", "").startswith("actions/checkout@")]
         action["outputs"] = {name: {"description": name, "value": expression}
                              for name, expression in job["outputs"].items()}
     else:
-        converted.extend(convert_step(steps[position(steps, name)]) for name in (
-            "构建信息摘要", "清理磁盘空间", "安装编译依赖", "配置 Git", "克隆依赖仓库",
-        ))
-        converted.extend([
-            {"name": "安装 Nothing 编译依赖", "shell": "bash",
-             "run": "sudo apt-get install -y bc libncurses-dev libncurses5 libtinfo5 device-tree-compiler zstd gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi"},
-            {"name": "拉取固定的 NothingOSS 源码提交", "shell": "bash", "run": "python3 -m nothing.source checkout",
-             "env": {"NOTHING_PLAN": "${{ inputs.source }}", "BUILD_INPUTS": "${{ steps.nothing_bind.outputs.context }}"}},
-        ])
-        converted.extend(patch_steps(steps))
+        converted.extend(adapt_build_steps(steps))
     action["runs"] = {"using": "composite", "steps": converted}
     ACTION.mkdir(exist_ok=True)
     (ACTION / "action.yml").write_text(yaml.safe_dump(action, allow_unicode=True, sort_keys=False), encoding="utf-8")
@@ -161,6 +161,10 @@ def bind_inputs():
         if type(parsed) not in ({bool} if kind == "boolean" else {int, float}):
             raise ValueError(f"Expected {kind} value for {name}")
         context[name] = parsed
+    prefix = "NOTHING_JOB_ENV_"
+    job_env = {name.removeprefix(prefix): value for name, value in os.environ.items() if name.startswith(prefix)}
+    if job_env:
+        emit("GITHUB_ENV", job_env)
     emit("GITHUB_OUTPUT", {"context": json.dumps(context, separators=(",", ":"))})
 
 
@@ -168,27 +172,32 @@ def prepare(mode):
     source = json.loads(os.environ["NOTHING_PLAN"])
     dispatch = json.loads(os.environ["DISPATCH_INPUTS"])
     schema = trigger(read_workflow(WORKFLOWS / "kernel-custom.yml"), "workflow_dispatch")["inputs"]
-    settings = build_settings(dispatch)
     forwarding = {name: dispatch[name] if name in dispatch else definition.get("default", "")
                   for name, definition in schema.items()}
-    forwarding.update(kernel_version=source["kernel_version"], supp_op=False,
-                      version=settings["version_name"], build_time=settings["build_time"])
+    forwarding["kernel_version"] = source["kernel_version"]
     for name, definition in schema.items():
         if definition["type"] == "choice" and name in dispatch and forwarding[name] not in definition["options"]:
             raise ValueError(f"main does not accept {name}={forwarding[name]!r}")
     emit("GITHUB_OUTPUT", {"dispatch": json.dumps(forwarding, separators=(",", ":"))})
-    if mode == "patches":
-        root = Path(os.environ["GITHUB_WORKSPACE"])
-        kernel = root / "nothing-kernel"
-        env = {"CONFIG": f"{source['android_version']}-{source['kernel_version']}-{source['sub_level']}",
-               "KERNEL_ROOT": kernel, "DEFCONFIG": kernel / "common/arch/arm64/configs/gki_defconfig",
-               "ZZH_PATCHES": root}
-        env.update({name: root / directory for name, directory in (
-            ("SUSFS4KSU", "susfs4ksu"), ("KERNEL_PATCHES", "kernel_patches"), ("SUKISU_PATCHES", "SukiSU_patch"),
-            ("ANYKERNEL3", "AnyKernel3"), ("ACTION_BUILD", "Action-Build"),
-        )})
-        emit("GITHUB_ENV", env)
     create_action(mode)
+
+
+def describe_build():
+    plan = json.loads(os.environ["NOTHING_PLAN"])
+    android, kernel, sublevel = (plan[key] for key in ("android_version", "kernel_version", "sub_level"))
+    data = json.loads((Path("data") / android / f"{kernel}.json").read_text(encoding="utf-8"))
+    entries = data["entries"]
+    # This ASB selects AOSP's companion tools. common still uses the exact NothingOSS SHA.
+    manifest = min(reversed(entries), key=lambda row: abs(int(row["kernel"].rsplit(".", 1)[1]) - int(sublevel)))
+    plan.update(display_sub="", os_patch_level=manifest["date"], kernel_full=f"{kernel}.{sublevel}",
+                main_sha=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip())
+    outputs = {"plan": json.dumps(plan, separators=(",", ":"))}
+    for mode in ("manager", "build"):
+        _, _, job = upstream_job(mode)
+        outputs[f"{mode}_runner"] = json.dumps(job["runs-on"])
+        outputs[f"{mode}_timeout"] = json.dumps(job.get("timeout-minutes", 360))
+    emit("GITHUB_OUTPUT", outputs)
+    print(f"AOSP companion manifest: common-{android}-{kernel}-{manifest['date']}")
 
 
 def resolve_main():
@@ -201,12 +210,14 @@ def resolve_main():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["manager", "patches", "bind", "resolve-main"])
+    parser.add_argument("command", choices=["manager", "build", "bind", "describe-build", "resolve-main"])
     command = parser.parse_args().command
     if command == "bind":
         bind_inputs()
     elif command == "resolve-main":
         resolve_main()
+    elif command == "describe-build":
+        describe_build()
     else:
         prepare(command)
 

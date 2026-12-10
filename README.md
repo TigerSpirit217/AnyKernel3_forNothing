@@ -6,10 +6,10 @@
 
 需要下拉菜单之外的官方版本时，可以用 `nothing_source` 覆盖选择，例如 `phone-2 Pong-B4.1-260818-1726` 或 `phone-2 sm8475/b/mr`。也可以使用官方 tag 或完整 SHA。
 
-已映射的型号为 `phone-2`、`phone-2a`、`phone-3a`、`phone-3a-pro`、`phone-3`、`phone-3a-lite`、`phone-4a`、`phone-4a-pro`、`phone-4b`、`cmf-phone-1`、`cmf-phone-2-pro`。源码从 [NothingOSS](https://github.com/NothingOSS) 的设备仓库固定到发布提交。基线、KMI 和 Clang 版本取自该提交。构建产物包含启用设备校验的 AnyKernel3 ZIP 和 SHA-256；选择「上传全部」时也会附带构建诊断。
+已映射的型号为 `phone-2`、`phone-2a`、`phone-3a`、`phone-3a-pro`、`phone-3`、`phone-3a-lite`、`phone-4a`、`phone-4a-pro`、`phone-4b`、`cmf-phone-1`、`cmf-phone-2-pro`。`common` 内核源码取自 [NothingOSS](https://github.com/NothingOSS) 的指定提交。AOSP 的配套清单、构建工具和产物格式沿用 `main`。
 
-SukiSU-Nova 的内核版本会带上实际集成的上游分支，例如 `@main` 或 `@builtin`。可在日志的 `SukiSU version` 行和 ZIP 内的 `nothing-build.json` 核对。
+SukiSU-Nova 的内核版本会带上实际集成的上游分支，例如 `@main` 或 `@builtin`。可在构建日志的 `SukiSU version` 行核对。
 
-`main` 跟踪 `LingLuo17/AnyKernel3` 的 `main`。同步上游时选择本仓库的 `main`，也可以用 `gh repo sync TigerSpirit217/AnyKernel3_forNothing --branch main`。每次构建都会固定本仓库当前的 `main` 提交，并读取其中 [`kernel-custom.yml`](https://github.com/TigerSpirit217/AnyKernel3_forNothing/blob/main/.github/workflows/kernel-custom.yml) 转发的参数、管理器步骤、补丁和配置。Nothing 的源码选择、适配、编译和打包由 `nothing` 分支维护。
+`main` 跟踪 `LingLuo17/AnyKernel3` 的 `main`。同步上游时选择本仓库的 `main`，也可以用 `gh repo sync TigerSpirit217/AnyKernel3_forNothing --branch main`。每次构建都会固定本仓库当前的 `main` 提交，读取 [`kernel-custom.yml`](https://github.com/TigerSpirit217/AnyKernel3_forNothing/blob/main/.github/workflows/kernel-custom.yml) 的参数，执行同一提交中的管理器与完整构建步骤。`nothing` 分支负责替换 `common` 的源码和修正 SukiSU-Nova 的分支后缀。
 
-Nothing 选源、编译和打包代码迁自 [GKI_Kernels_forNothing](https://github.com/TigerSpirit217/GKI_Kernels_forNothing/tree/dev/nothing)，原许可证见 [nothing/LICENSE](nothing/LICENSE)。
+Nothing 选源代码迁自 [GKI_Kernels_forNothing](https://github.com/TigerSpirit217/GKI_Kernels_forNothing/tree/dev/nothing)，原许可证见 [nothing/LICENSE](nothing/LICENSE)。
